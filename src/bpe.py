@@ -107,10 +107,23 @@ class BPETokenizer:
         encode는 merges를 학습 순서대로 다시 적용하며, k번째 merge의 ID를 260 + k로 계산합니다.
         따라서 merges의 순서와 새 ID 규칙이 어긋나면 encode 결과가 달라집니다.
         """
+        
         self._init_special_tokens()
         ids = [b + BYTE_OFFSET for b in corpus.encode("utf-8")]
         while len(self.id_to_token) < self.vocab_size:
-            raise NotImplementedError("BPETokenizer.train의 병합 루프를 구현하세요.")
+            counts = get_pair_counts(ids)
+            if(len(counts)==0): break
+            pair = max(counts,key=lambda p: (counts[p], -p[0], -p[1]))
+            if (counts[pair] < 2) : break
+            new_id  = len(self.id_to_token)
+            new_tkn = self.id_to_token[pair[0]] + self.id_to_token[pair[1]]
+            self.merges.append(pair)
+            ids = merge_pair(ids, pair, new_id)
+
+            #다른곳에서 사용되기 때문에 저장
+            self.id_to_token[new_id] = new_tkn
+            self.token_to_id[new_tkn] = new_id
+            
         return self
 
     def save(self, path):
