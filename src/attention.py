@@ -63,4 +63,42 @@ class MultiHeadAttention(nn.Module):
         - 결합할 때 축을 바꾼 뒤 바로 view              -> RuntimeError (memory layout 문제)
         - self.dropout을 넘기지 않음                   -> attention dropout 테스트 실패
         """
-        raise NotImplementedError("MultiHeadAttention.forward를 구현하세요.")
+        # 입력 x의 크기와 head 설정 꺼내기: x shape = (B, T, d_in)
+        B = x.shape[0]         # 배치 크기 (문장 수)
+        T = x.shape[1]         # 시퀀스 길이 (토큰 수)
+        H = self.num_heads     # head 개수
+        D = self.head_dim      # head 하나의 차원
+
+        # 1) 입력 x를 선형 변환해 Q, K, V 생성: 각각 (B, T, d_out)
+        queries = self.W_query(x)
+        keys = self.W_key(x)
+        values = self.W_value(x)
+
+        # 2) head 분리: 마지막 축(d_out)을 (H, D)로 나눈 뒤 T와 H 축을 바꿔 (B, H, T, D)로 변환
+        #    -> Day 4 함수가 마지막 두 축 (T, D) 기준으로 모든 head를 한 번에 계산할 수 있게 함
+        queries = queries.view(B, T, H, D).transpose(1, 2)
+        keys = keys.view(B, T, H, D).transpose(1, 2)
+        values = values.view(B, T, H, D).transpose(1, 2)
+
+        # 3) causal mask 준비: 현재 문장 길이 T에 맞게 잘라 bool 마스크 (T, T) 생성
+        if causal_mask == True:
+            mask = self.mask.bool()[:T, :T]
+        else:
+            mask = None
+
+        # 4) Day 4 함수로 모든 head의 scaled dot-product attention을 동시에 계산
+        #    context_vec: (B, H, T, D), attn_weights: (B, H, T, T)
+        context_vec, attn_weights = scaled_dot_product_attention(
+            queries, keys, values, mask=mask, dropout=self.dropout
+        )
+
+        # 5) head 결합 (2단계의 역순): (B, H, T, D) -> (B, T, H, D) -> 메모리 연속화 -> (B, T, d_out)
+        context_vec = context_vec.transpose(1, 2).contiguous().view(B, T, self.d_out)
+
+        # 6) 여러 head에서 합쳐진 정보를 섞어 주는 최종 선형 변환: (B, T, d_out)
+        context_vec = self.out_proj(context_vec)
+
+        if return_attention_weights:
+            return context_vec, attn_weights
+        else:
+            return context_vec

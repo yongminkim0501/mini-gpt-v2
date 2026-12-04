@@ -40,4 +40,26 @@ def scaled_dot_product_attention(queries, keys, values, mask=None, dropout=None)
     - softmax 축이 마지막 축이 아님             -> 행 합이 1이 아님
     - mask의 True/False를 반대로 사용           -> 미래 weight 테스트 실패
     """
-    raise NotImplementedError("scaled_dot_product_attention을 구현하세요.")
+    # 1) Query와 Key의 내적으로 모든 (query i, key j) 쌍의 유사도 점수 계산
+    #    (..., T, D) @ (..., D, T) -> (..., T, T)
+    attn_scores = queries @ keys.transpose(-2, -1)
+
+    # 2) Causal mask가 있으면 미래 토큰(True인 위치)을 -inf로 채워 softmax 후 확률이 0이 되게 함
+    if mask is not None:
+        attn_scores = attn_scores.masked_fill(mask, -torch.inf)
+
+    # 3) 차원 D가 클수록 내적 값이 커져 softmax가 한쪽으로 쏠리는 것을 막기 위해 sqrt(D)로 스케일링
+    scaled = attn_scores / keys.shape[-1] ** 0.5
+
+    # 4) 마지막 축(각 query가 보는 모든 key 방향)으로 softmax -> 각 행의 합이 1인 가중치
+    attn_weights = torch.softmax(scaled, dim=-1)
+
+    # 5) dropout은 Value 가중합에 쓰는 weight에만 적용 (반환할 attn_weights는 dropout 전 원본 유지)
+    if dropout is not None:
+        weight = dropout(attn_weights)
+    else:
+        weight = attn_weights
+
+    # 6) 가중치로 Value들을 가중합해 문맥 벡터 생성: (..., T, T) @ (..., T, D) -> (..., T, D)
+    context_vec = weight @ values
+    return context_vec, attn_weights
