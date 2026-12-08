@@ -97,7 +97,24 @@ def prepare_for_classification(model, num_classes=2):
 
     out_head를 교체하면 이 model로는 더 이상 다음 token을 생성할 수 없습니다.
     """
-    raise NotImplementedError("prepare_for_classification을 구현하세요.")
+    # 1) 사전 학습된 표현을 보존하기 위해 모델의 모든 파라미터 동결
+    for p in model.parameters():
+        p.requires_grad = False
+
+    # 2) out_head를 분류용 Linear(emb_dim -> num_classes)로 교체
+    #    (새로 생성한 nn.Linear는 기본적으로 requires_grad=True)
+    model.out_head = nn.Linear(model.out_head.in_features, num_classes)
+
+    # 3) 분류 과제에 맞게 적응시킬 마지막 TransformerBlock만 해동
+    for p in model.trf_blocks[-1].parameters():
+        p.requires_grad = True
+
+    # 4) 마지막 정규화 층(final_norm)도 함께 해동
+    for p in model.final_norm.parameters():
+        p.requires_grad = True
+
+    # 5) 분류용으로 전환된 모델 반환
+    return model
 
 
 def last_token_logits(model, input_batch, pad_token_id=0):
@@ -119,7 +136,22 @@ def last_token_logits(model, input_batch, pad_token_id=0):
         뒤쪽이 <pad>로 채워져 있으면 padding 자리를 읽게 됩니다.
         같은 문장인데 padding 길이만 달라도 결과가 바뀝니다. 테스트가 이걸 잡습니다.
     """
-    raise NotImplementedError("last_token_logits를 구현하세요.")
+
+    # 1) 모델 순전파: 각 토큰 위치별 클래스 점수 산출 (B, T, num_classes)
+    logits = model(input_batch)
+
+    # 2) 샘플마다 padding이 아닌 유효 토큰 개수 계산 (오른쪽 padding 가정) (B,)
+    lengths = (input_batch != pad_token_id).sum(dim=1)
+
+    # 3) 마지막 유효 토큰의 인덱스 계산 (모든 토큰이 pad면 -1 대신 0 사용) (B,)
+    last = (lengths - 1).clamp(min=0)
+
+    # 4) 배치 인덱싱용 행 번호 [0, 1, ..., B-1]을 logits와 같은 device에 생성 (B,)
+    B = logits.shape[0]
+    batch_idx = torch.arange(B, device=logits.device)
+
+    # 5) 각 샘플의 마지막 유효 위치 logits만 선택해 반환 (B, num_classes)
+    return logits[batch_idx, last]
 
 
 def calc_accuracy_loader(data_loader, model, device, num_batches=None, pad_token_id=0):
