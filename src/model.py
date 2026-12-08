@@ -184,21 +184,21 @@ def generate_text_simple(model, idx, max_new_tokens, context_size):
     for _ in range(max_new_tokens):
 
     # pos_emb 범위 초과 방지: 최근(뒤쪽) context_size개만 자름 (B, <=context_size)
-    idx_cond = idx[:, -context_size:]
+        idx_cond = idx[:, -context_size:]
 
     # 추론(생성) 단계이므로 gradient 계산 비활성화
-    with torch.no_grad():
+        with torch.no_grad():
         # 모델 순전파: 각 위치의 단어 점수 산출 (B, T', V)
-        logits = model(idx_cond)
+            logits = model(idx_cond)
 
     # 맨 마지막 위치(-1)의 다음 토큰 예측 점수만 꺼냄 (B, V)
-    logits = logits[:, -1, :]
+            logits = logits[:, -1, :]
 
     # 가장 높은 점수의 토큰 1개 선택(greedy), 2차원 (B, 1) 유지
-    idx_next = torch.argmax(logits, dim=-1, keepdim=True)
+            idx_next = torch.argmax(logits, dim=-1, keepdim=True)
 
     # 원본 프롬프트 보존을 위해 전체 idx 뒤에 이어 붙임 (B, T+1)
-    idx = torch.cat((idx, idx_next), dim=1)
+            idx = torch.cat((idx, idx_next), dim=1)
 
     # 최종 결과 반환 (B, T + max_new_tokens)
     return idx
