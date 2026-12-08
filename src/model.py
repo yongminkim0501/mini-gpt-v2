@@ -76,7 +76,9 @@ class TransformerBlock(nn.Module):
         self.att = MultiHeadAttention(
             d_in=cfg["emb_dim"], d_out=cfg["emb_dim"],
             context_length=cfg["context_length"], num_heads=cfg["n_heads"],
-            dropout=cfg["drop_rate"], qkv_bias=cfg["qkv_bias"])
+            dropout=cfg["drop_rate"], qkv_bias=cfg["qkv_bias"],
+            use_rope = cfg.get("use_rope", False)
+        )
         self.ff = FeedForward(cfg)
         self.norm1 = LayerNorm(cfg["emb_dim"])
         self.norm2 = LayerNorm(cfg["emb_dim"])
@@ -116,8 +118,9 @@ class GPTModel(nn.Module):
             *[TransformerBlock(cfg) for _ in range(cfg["n_layers"])])
         self.final_norm = LayerNorm(cfg["emb_dim"])
         self.out_head = nn.Linear(cfg["emb_dim"], cfg["vocab_size"], bias=False)
+        self.use_rope = cfg.get("use_rope", False)
 
-    def forward(self, in_idx):
+    '''def forward(self, in_idx):
         """
         TODO (약 7줄): token ID에서 logits까지 계산합니다.
 
@@ -137,8 +140,18 @@ class GPTModel(nn.Module):
         x = self.trf_blocks(x)
         x = self.final_norm(x)
         logits = self.out_head(x)
-        return logits
+        return logits'''
 
+    def forward(self, in_idx):
+        batch_size, seq_len = in_idx.shape
+        x = self.tok_emb(in_idx)  # ← 변경
+        if not self.use_rope:  # ← 변경
+            x = x + self.pos_emb(torch.arange(seq_len, device=in_idx.device))  # ← 변경
+        x = self.drop_emb(x)
+        x = self.trf_blocks(x)
+        x = self.final_norm(x)
+        logits = self.out_head(x)
+        return logits
 
 def generate_text_simple(model, idx, max_new_tokens, context_size):
     """

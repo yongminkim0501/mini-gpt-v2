@@ -15,6 +15,22 @@ try:
 except ImportError:
     from attention_practice import scaled_dot_product_attention
 
+def precompute_rope(head_dim, context_length, base=10000.0):
+    assert head_dim % 2 == 0, "RoPE는 head_dim이 짝수여야 합니다."
+    inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2).float() / head_dim))  # (D/2,)
+    pos = torch.arange(context_length).float()                                    # (T,)
+    angles = torch.outer(pos, inv_freq)                                           # (T, D/2)
+    angles = torch.cat([angles, angles], dim=-1)                                  # (T, D)
+    return angles.cos(), angles.sin()
+
+
+def apply_rope(x, cos, sin):
+    # x: (B, H, T, D), cos/sin: (context_length, D)
+    T = x.shape[-2]
+    cos, sin = cos[:T], sin[:T]
+    x1, x2 = x.chunk(2, dim=-1)              # 앞 절반, 뒤 절반
+    rotated = torch.cat([-x2, x1], dim=-1)   # 2차원 쌍마다 90도 회전
+    return x * cos + rotated * sin
 
 class MultiHeadAttention(nn.Module):
     def __init__(self, d_in, d_out, context_length, dropout, num_heads, qkv_bias=False):
@@ -32,6 +48,11 @@ class MultiHeadAttention(nn.Module):
         # 미래 위치(대각선 위쪽)가 1인 상삼각 행렬. 대각선(자기 자신)은 가리지 않습니다.
         self.register_buffer(
             "mask", torch.triu(torch.ones(context_length, context_length), diagonal=1))
+        self.use_rope = use_rope
+        if use_rope:
+            cos, sin = precompute_rope(self.head_dim, context_length)
+            self.register_buffer("rope_cos", cos, persistent=False)
+            self.register_buffer("rope_sin", sin, persistent=False)
 
     def forward(self, x, causal_mask=True, return_attention_weights=False):
         """
@@ -71,6 +92,12 @@ class MultiHeadAttention(nn.Module):
         values = self.W_value(x).view(B, T, H, D).transpose(1, 2)
 
         mask = self.mask.bool()[:T, :T] if causal_mask else None
+
+        # ... queries, keys, values를 (B, H, T, D)로 바꾼 직후
+        if self.use_rope:
+            queries = apply_rope(queries, self.rope_cos, self.rope_sin)
+            keys = apply_rope(keys, self.rope_cos, self.rope_sin)
+        # ... 이후 scaled_dot_product_attention 호출은 그대로
 
         context_vec, attn_weights = scaled_dot_product_attention(
             queries, keys, values, mask=mask, dropout=self.dropout)
