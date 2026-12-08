@@ -26,6 +26,7 @@ LIGHT_CONFIG = {
     "n_layers": 2,
     "drop_rate": 0.1,
     "qkv_bias": False,
+    "use_rope": True,
 }
 
 BASIC_CONFIG = {
