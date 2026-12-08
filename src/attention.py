@@ -33,7 +33,7 @@ def apply_rope(x, cos, sin):
     return x * cos + rotated * sin
 
 class MultiHeadAttention(nn.Module):
-    def __init__(self, d_in, d_out, context_length, dropout, num_heads, qkv_bias=False):
+    def __init__(self, d_in, d_out, context_length, dropout, num_heads, qkv_bias=False, use_rope=False):
         super().__init__()
         assert d_out % num_heads == 0, "d_out은 num_heads로 나누어떨어져야 합니다"
         # ---------------- 아래는 전부 제공됩니다 ----------------
