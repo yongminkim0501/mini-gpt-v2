@@ -97,7 +97,19 @@ def prepare_for_classification(model, num_classes=2):
 
     out_head를 교체하면 이 model로는 더 이상 다음 token을 생성할 수 없습니다.
     """
-    raise NotImplementedError("prepare_for_classification을 구현하세요.")
+    for param in model.parameters():
+        param.requires_grad = False
+
+    emb_dim = model.out_head.in_features
+    device = next(model.parameters()).device
+    model.out_head = nn.Linear(emb_dim, num_classes).to(device)
+
+    for param in model.trf_blocks[-1].parameters():
+        param.requires_grad = True
+    for param in model.final_norm.parameters():
+        param.requires_grad = True
+
+    return model
 
 
 def last_token_logits(model, input_batch, pad_token_id=0):
