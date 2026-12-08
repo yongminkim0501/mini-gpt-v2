@@ -62,7 +62,12 @@ class FeedForward(nn.Module):
         #
         # 각 token 벡터를 독립적으로 4배 크기로 확장하고, 비선형 변환한 뒤, 원래 크기로 줄입니다.
         # 활성화 함수를 빼면 두 Linear가 하나의 선형 변환이 되어 비선형성 테스트에서 잡힙니다.
-        raise NotImplementedError("FeedForward.__init__에서 self.layers를 정의하세요.")
+        emb_dim = cfg["emb_dim"]
+        self.layers = nn.Sequential(
+                nn.Linear(emb_dim, emb_dim*4)
+                ,GELU()
+                ,nn.Linear(emb_dim*4, emb_dim)
+            )
 
     def forward(self, x):
         return self.layers(x)
