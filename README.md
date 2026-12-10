@@ -191,3 +191,56 @@ python tools/compare_lora.py --scale light --epochs 2
 | LoRA (`W_query, W_value`, `r=4`) | `4,354 / 536,578` | `0.81%` | `20.4 KB` |
 | LoRA (`W_query, W_value`, `r=8`) | `8,450 / 540,674` | `1.56%` | `36.4 KB` |
 | LoRA (`all`, `r=4`) | `18,690 / 550,914` | `3.39%` | `80.9 KB` |
+
+---
+
+## 발표 자료 — 멀티헤드 어텐션 인사이드 아웃 (`presentation/`)
+
+> 한 문장을 여러 head 가 각자 다른 기준으로 동시에 보고, 그 결과를 모아 하나의 표현을 만든다.
+
+| | |
+| --- | --- |
+| 발표 시간 | 4분 (목표 3분 25초) |
+| 다루는 코드 | `src/attention_practice.py`의 `scaled_dot_product_attention` (Day 4), `src/attention.py`의 `MultiHeadAttention.forward` (Day 5) |
+| 기준 설정 | `LIGHT_CONFIG`: emb_dim 128, n_heads 4, n_layers 2 |
+| 전체 자료 · 대본 | [presentation/README.md](presentation/README.md) · [presentation/SCRIPT.md](presentation/SCRIPT.md) |
+
+### 0. 들어가며 (0:00–0:30)
+
+멀티헤드 어텐션의 일부만 〈인사이드 아웃〉에 비유한다. head 마다 Q·K·V 가 새로 생기면 같은 문장을 보는 관점이 하나 더 생긴다. 새 감정이 생겨 같은 장면을 다르게 보는 것과 같다. → [자세히](presentation/README.md#0-들어가며-왜-인사이드-아웃인가)
+
+### 1. attention 한 번이 하는 일 (0:30–1:00)
+
+Q·K 내적으로 점수를 매기고, softmax 로 합이 1인 가중치 한 줄을 만들어 V 를 가중합한다. head 가 하나면 여러 단어를 봐도 결과는 하나로 섞인다. → [자세히](presentation/README.md#1-attention-한-번이-하는-일)
+
+### 2. head 를 여러 개 두면 (1:00–1:40)
+
+Light 모델은 128칸을 32칸씩 나눠 head 4개를 만든다. 토큰 하나가 가중치를 4줄 가지고, V 도 head 마다 따로 섞는다. 원래 칸을 나눠 쓰므로 파라미터 수는 660,224로 같다. → [자세히](presentation/README.md#2-head-를-여러-개-두면)
+
+### 3. 코드로 보기: 나누기 → 계산 → 합치기 (1:40–2:20)
+
+![MultiHeadAttention.forward 나누기 → 계산 → 합치기](presentation/images/mha_code_flow.png)
+
+- `view(B, T, H, D)` → `transpose(1, 2)` 순서로 나눠야 토큰과 head 가 섞이지 않는다.
+- Day 4 함수는 마지막 두 축만 쓰므로 head 4개를 한 번에 계산한다.
+- 합칠 때는 `transpose` 뒤 `contiguous()` 를 해야 `view` 가 된다.
+
+→ [자세히](presentation/README.md#3-코드로-보기-나누기--계산--합치기)
+
+### 4. head 는 몇 개가 좋을까 (2:20–2:50)
+
+![head 수에 따른 BLEU](presentation/images/heads_vs_bleu.png)
+
+전체 칸 수가 그대로라 head 가 늘수록 head 하나가 쓰는 칸은 줄어든다. 원 논문 기준 BLEU 는 head 1개 24.9, 8개 25.8, 32개 25.4로, 너무 적어도 많아도 낮다. → [자세히](presentation/README.md#4-head-는-몇-개가-좋을까)
+
+### 5. 한계 (2:50–3:15)
+
+- 4장의 숫자는 원 논문 번역 모델의 결과이고, 우리 Light 모델에서 잰 값이 아니다.
+- 차이가 최대 0.9로 작고, 반복 측정 정보가 없다.
+- attention 가중치가 크다고 그 단어가 판단 근거라는 뜻은 아니다.
+
+→ [자세히](presentation/README.md#5-한계)
+
+### 6. 마무리 (3:15–3:25)
+
+멀티헤드 어텐션은 attention 을 head 수만큼 나눠 동시에 하고, 결과를 이어 붙여 `out_proj` 로 섞는 구조다. head 수는 많을수록 좋은 게 아니라 알맞은 값이 있다. → [자세히](presentation/README.md#6-마무리)
