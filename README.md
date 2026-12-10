@@ -115,3 +115,79 @@ python tools/selfcheck.py --all
 - `REPORT.md`와 AI·참고 기록 작성
 
 자연스러운 생성 결과, 높은 분류 정확도, 하이퍼파라미터 탐색 결과는 완료 기준이 아닙니다.
+
+---
+
+## 선택 심화 — LoRA (Low-Rank Adaptation) (`feat/LoRA-sk`)
+
+이 브랜치는 `feat/day-8-sk` 기준에서 **기존 Day 1~8 코드와 테스트를 그대로 유지**한 채, **LoRA(Low-Rank Adaptation)** 미세 튜닝만 독립적으로 구현한 선택 심화 브랜치입니다.
+
+### 1. 핵심 아이디어와 전체 흐름
+
+사전 학습된 모델의 원본 가중치(`W_0`)는 끝까지 동결해 둔 채, 원하는 `nn.Linear` 층(기본: 모든 블록의 `W_query`, `W_value`) 옆에 작은 저랭크 우회 길(`A → B`)만 붙여 변화량(`ΔW`)을 학습합니다.
+
+```text
+[1단계: 장착 & 잠금]  기존 W_0 전체 동결 + out_head 교체 + W_query/W_value에 LoRA(A=랜덤, B=0) 부착
+       ↓
+[2단계: 순전파]       원래 Linear(x) [윗길, 잠김]  +  (x @ A @ B) * (alpha / r) [아랫길, 학습]
+       ↓              ※ Step 0에서는 B=0이라 아랫길=0 → 사전 학습 모델 실력을 100% 보존한 채 출발
+[3단계: 역전파]       Step 1에서 B가 먼저 0에서 깨어나고, Step 2부터 A와 B가 함께 학습 (W_0는 불변)
+       ↓
+[4단계: 학습 반복]    적은 파라미터(A, B)에 감성 분류용 보정값이 쌓임
+       ↓
+[5단계: 저장 & 병합]  ① A, B(+ out_head)만 초경량 저장 (피트 스톱 타이어 교체처럼 어댑터만 보관)
+                      ② merge()로 W_0 += (alpha / r) * (A @ B).T 합산 → 추론 속도 손실 0
+                         (중간에 ReLU/GELU 같은 비선형 함수가 없어 분배법칙으로 병합 가능)
+```
+
+- **`rank (r)`**: `A`가 입력을 압축하는 요약 줄 수 (예: `128 → 4 → 128`). 클수록 표현력이 늘지만 파라미터도 증가합니다.
+- **`alpha / r`**: 어댑터 출력에 곱하는 스케일링 배율(볼륨 노브). `r`을 바꿔 실험해도 출력 크기가 일정하게 유지됩니다.
+
+### 2. Day 8 방식 vs LoRA 비교
+
+| 구분 | Day 8 (`prepare_for_classification`) | LoRA (`prepare_for_lora_classification`) |
+| --- | --- | --- |
+| **학습 대상** | 앞쪽 블록 동결 + **마지막 블록 1개 전체**·`final_norm`·`out_head` 해동 | **원본 가중치 전체 동결** + 모든 블록 `W_query, W_value`의 `A, B`·`out_head`만 학습 |
+| **특징** | 마지막 층만 크게 수정 | 아주 적은 파라미터로 **처음부터 끝 블록까지 골고루** 미세 조정 |
+| **저장·추론** | 모델 전체 체크포인트 저장 | 작은 어댑터 파일만 저장 가능 + 추론 시 `merge()`로 추가 지연 0 |
+
+### 3. 추가·변경 파일
+
+| 파일 | 구분 | 역할 |
+| --- | --- | --- |
+| `src/lora.py` | 신규 | `LoRALayer`, `LinearWithLoRA`, `apply_lora`, `merge_lora_weights` / `unmerge_lora_weights`, `save_lora_weights` / `load_lora_weights` |
+| `src/finetune.py` | 추가 | 기존 Day 8 함수는 유지하고 `prepare_for_lora_classification` 추가 |
+| `tests/test_lora.py` | 신규 | 5단계 핵심 불변조건(출발점 보존, Step 1→2 역전파, 병합 일치, 분류 연동, 초경량 저장) 단위 테스트 10개 |
+| `tools/compare_lora.py` | 신규 | 5단계 원리 실시간 출력 + Day 8 vs LoRA(`r=4`, `r=8`, `all`) 비교 실행 스크립트 |
+| `docs/LORA_STUDY.md` | 신규 | 1~5단계 순서대로 코드를 따라 읽는 학습 가이드 |
+
+### 4. 실행 및 검증 명령어
+
+```bash
+# 전체 테스트 (기존 Day 1~8 84개 + LoRA 10개 = 총 94개)
+python tools/selfcheck.py --all
+
+# LoRA 핵심 원리 단위 테스트만 실행
+pytest tests/test_lora.py -v
+
+# 5단계 원리 실시간 확인 + Day 8 vs LoRA 비교 실행
+python tools/compare_lora.py
+python tools/compare_lora.py --scale light --epochs 2
+```
+
+### 5. 관찰 결과 요약 (`LIGHT_CONFIG`, `emb_dim=128`)
+
+- **5단계 불변조건 확인 (`tools/compare_lora.py --scale light`)**:
+  - Step 0 원본 vs LoRA 최대 출력 차이: **`0.00000000`** (`B=0` 출발점 보존)
+  - Step 1 → Step 2: `A grad norm` `0.000000 → 0.000772`, 원본 `W_0` 변화량 **`0.00000000`**
+  - `merge()` 전/후 최대 출력 차이: **`0.00000072`** (추론 60회 시간 `144.8ms → 99.3ms`)
+  - 파일 크기: 전체 모델 **`2,639.2 KB`** vs 어댑터만 **`19.5 KB`** (전체의 `0.7%`)
+
+- **Day 8 방식 vs LoRA 감성 분류 비교**:
+
+| 방식 | 학습 파라미터 / 전체 | 비율 | 저장 용량 |
+| --- | ---: | ---: | ---: |
+| Day 8 (마지막 블록 해동) | `198,402 / 532,482` | `37.26%` | `2,123.6 KB` |
+| LoRA (`W_query, W_value`, `r=4`) | `4,354 / 536,578` | `0.81%` | `20.4 KB` |
+| LoRA (`W_query, W_value`, `r=8`) | `8,450 / 540,674` | `1.56%` | `36.4 KB` |
+| LoRA (`all`, `r=4`) | `18,690 / 550,914` | `3.39%` | `80.9 KB` |
