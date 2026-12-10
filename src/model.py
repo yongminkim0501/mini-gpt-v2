@@ -120,7 +120,7 @@ class GPTModel(nn.Module):
         self.out_head = nn.Linear(cfg["emb_dim"], cfg["vocab_size"], bias=False)
         self.use_rope = cfg.get("use_rope", False)
 
-    '''def forward(self, in_idx):
+    def forward(self, in_idx):
         """
         TODO (약 7줄): token ID에서 logits까지 계산합니다.
 
@@ -133,20 +133,10 @@ class GPTModel(nn.Module):
         - logits는 softmax 전 점수입니다. loss는 train.py의 calc_loss_batch에서 계산합니다.
         """
         batch_size, seq_len = in_idx.shape
-        tok_embeds = self.tok_emb(in_idx)
-        pos_embeds = self.pos_emb(torch.arange(seq_len, device=in_idx.device))
-        x = tok_embeds + pos_embeds
-        x = self.drop_emb(x)
-        x = self.trf_blocks(x)
-        x = self.final_norm(x)
-        logits = self.out_head(x)
-        return logits'''
-
-    def forward(self, in_idx):
-        batch_size, seq_len = in_idx.shape
-        x = self.tok_emb(in_idx)  # ← 변경
-        if not self.use_rope:  # ← 변경
-            x = x + self.pos_emb(torch.arange(seq_len, device=in_idx.device))  # ← 변경
+        x = self.tok_emb(in_idx)
+        # RoPE는 attention 안에서 Q·K를 회전해 위치를 넣으므로 pos_emb를 더하지 않습니다.
+        if not self.use_rope:
+            x = x + self.pos_emb(torch.arange(seq_len, device=in_idx.device))
         x = self.drop_emb(x)
         x = self.trf_blocks(x)
         x = self.final_norm(x)
