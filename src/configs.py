@@ -26,8 +26,10 @@ LIGHT_CONFIG = {
     "n_layers": 2,
     "drop_rate": 0.1,
     "qkv_bias": False,
-    "use_rope": True,
 }
+
+# 선택 심화: 학습되는 pos_emb 대신 RoPE를 쓰는 Light 비교용 설정 (docs/ROPE.md)
+LIGHT_ROPE_CONFIG = {**LIGHT_CONFIG, "use_rope": True}
 
 BASIC_CONFIG = {
     "vocab_size": 3000,
