@@ -20,6 +20,11 @@ import torch
 import torch.nn as nn
 from torch.utils.data import Dataset
 
+try:
+    from .lora import DEFAULT_TARGET_MODULES, apply_lora
+except ImportError:
+    from lora import DEFAULT_TARGET_MODULES, apply_lora
+
 
 def make_sentiment_dataset(train_tsv_path, test_tsv_path=None, val_ratio=0.08,
                            seed=42, output_dir=None):
@@ -97,7 +102,79 @@ def prepare_for_classification(model, num_classes=2):
 
     out_head를 교체하면 이 model로는 더 이상 다음 token을 생성할 수 없습니다.
     """
-    raise NotImplementedError("prepare_for_classification을 구현하세요.")
+    for param in model.parameters():
+        param.requires_grad = False
+
+    emb_dim = model.out_head.in_features
+    device = next(model.parameters()).device
+    model.out_head = nn.Linear(emb_dim, num_classes).to(device)
+
+    for param in model.trf_blocks[-1].parameters():
+        param.requires_grad = True
+    for param in model.final_norm.parameters():
+        param.requires_grad = True
+
+    return model
+
+
+def prepare_for_lora_classification(
+    model,
+    num_classes=2,
+    rank=4,
+    alpha=8.0,
+    target_modules=DEFAULT_TARGET_MODULES,
+    dropout=0.0,
+    train_final_norm=False,
+):
+    """
+    [선택 심화 — LoRA] 사전 학습한 GPTModel을 LoRA 기반 분류 모델로 바꿉니다.
+
+    Day 8의 prepare_for_classification()과의 차이:
+      - Day 8 방식: 전체 동결 -> out_head 교체 -> 마지막 TransformerBlock + final_norm 해동
+      - LoRA 방식 : 전체 동결 -> out_head 교체 -> 모든 블록의 지정 Linear(기본 W_query, W_value)에
+                    작은 우회 길(A, B)을 부착해 어댑터 + out_head만 학습
+
+    Args:
+        model:            사전 학습된 GPTModel
+        num_classes:      분류 클래스 수 (NSMC 감성 분류는 2)
+        rank:             LoRA 저랭크 차원 r (기본 4)
+        alpha:            LoRA 스케일링 계수 (실제 배율 = alpha / rank, 기본 8.0)
+        target_modules:   어댑터를 붙일 Linear 이름 목록 또는 "all"
+        dropout:          LoRA 입력 dropout 비율 (기본 0.0)
+        train_final_norm: True이면 final_norm도 함께 학습 가능하게 해동 (기본 False)
+
+    Returns:
+        LoRA와 분류용 out_head가 장착된 model
+    """
+    # 1) 사전 학습된 원본 가중치(W_0)를 마지막 블록까지 전부 동결
+    for p in model.parameters():
+        p.requires_grad = False
+
+    # 2) out_head를 분류용 Linear(emb_dim -> num_classes)로 교체 (기존 device/dtype 유지)
+    #    새로 생성한 nn.Linear는 기본적으로 requires_grad=True
+    old_head = model.out_head
+    model.out_head = nn.Linear(old_head.in_features, num_classes).to(
+        device=old_head.weight.device, dtype=old_head.weight.dtype
+    )
+
+    # 3) 모든 블록의 지정된 Linear(기본: W_query, W_value) 옆에 LoRA 어댑터(A, B) 부착
+    #    이미 1)에서 원본을 동결했고 2)의 out_head는 학습 가능 상태로 유지해야 하므로 freeze_base=False
+    apply_lora(
+        model,
+        rank=rank,
+        alpha=alpha,
+        target_modules=target_modules,
+        dropout=dropout,
+        freeze_base=False,
+        exclude_modules=("out_head",),
+    )
+
+    # 4) 선택 옵션: 필요 시 마지막 정규화 층(final_norm)도 함께 해동
+    if train_final_norm:
+        for p in model.final_norm.parameters():
+            p.requires_grad = True
+
+    return model
 
 
 def last_token_logits(model, input_batch, pad_token_id=0):
@@ -119,7 +196,12 @@ def last_token_logits(model, input_batch, pad_token_id=0):
         뒤쪽이 <pad>로 채워져 있으면 padding 자리를 읽게 됩니다.
         같은 문장인데 padding 길이만 달라도 결과가 바뀝니다. 테스트가 이걸 잡습니다.
     """
-    raise NotImplementedError("last_token_logits를 구현하세요.")
+    logits = model(input_batch)
+    B, T, _ = logits.shape
+    non_pad = (input_batch != pad_token_id)
+    positions = torch.arange(T, device=input_batch.device)
+    last = (non_pad * positions).argmax(dim=1)
+    return logits[torch.arange(B, device=input_batch.device), last]
 
 
 def calc_accuracy_loader(data_loader, model, device, num_batches=None, pad_token_id=0):
